@@ -1,0 +1,76 @@
+name: CI-MONITOR - Docker y comunicacion
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-integration:
+    name: Construir y probar contenedores
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Obtener codigo del repositorio
+        uses: actions/checkout@v4
+
+      - name: Comprobar Docker y Docker Compose
+        run: |
+          docker --version
+          docker compose version
+          docker info --format '{{.ServerVersion}}'
+
+      - name: Construir imagenes Docker
+        run: docker compose -p ci-monitor-actions build
+
+      - name: Iniciar frontend y backend
+        run: docker compose -p ci-monitor-actions up -d --no-build
+
+      - name: Probar pagina y comunicacion frontend-backend
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Esperando a que el frontend y el backend esten disponibles..."
+          disponible=false
+          for intento in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:8080/ -o /tmp/ci-monitor-index.html \
+              && curl --fail --silent http://127.0.0.1:8080/api/estado -o /tmp/ci-monitor-api.json; then
+              disponible=true
+              break
+            fi
+            echo "Intento $intento/20: servicios aun iniciando"
+            sleep 2
+          done
+
+          if [ "$disponible" != true ]; then
+            echo "::error::No fue posible consultar el frontend y la API"
+            docker compose -p ci-monitor-actions ps
+            docker compose -p ci-monitor-actions logs --no-color
+            exit 1
+          fi
+
+          grep -q 'CI-Monitor' /tmp/ci-monitor-index.html
+          python3 - <<'PY'
+          import json
+          with open('/tmp/ci-monitor-api.json', encoding='utf-8') as archivo:
+              respuesta = json.load(archivo)
+          assert respuesta.get('estado') == 'activo', f"Estado inesperado: {respuesta!r}"
+          assert 'frontend se comunicó con el backend' in respuesta.get('mensaje', ''), respuesta
+          print('Respuesta de la API:', respuesta['mensaje'])
+          print('PRUEBA EXITOSA: los dos contenedores se comunican.')
+          PY
+
+      - name: Mostrar diagnostico si falla
+        if: failure()
+        run: |
+          docker compose -p ci-monitor-actions ps
+          docker compose -p ci-monitor-actions logs --no-color
+
+      - name: Detener y eliminar contenedores
+        if: always()
+        run: docker compose -p ci-monitor-actions down --remove-orphans
