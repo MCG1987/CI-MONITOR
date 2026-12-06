@@ -1,0 +1,75 @@
+# Integracion continua de CI-MONITOR con CircleCI (alternativa a Codeship).
+# Se ejecuta cuando el proyecto se conecte y active en CircleCI.
+version: 2.1
+
+jobs:
+  construir_y_probar:
+    machine:
+      image: ubuntu-2204:current
+    resource_class: medium
+    steps:
+      - checkout
+
+      - run:
+          name: Comprobar Docker y Docker Compose
+          command: |
+            docker --version
+            docker compose version
+            docker info --format '{{.ServerVersion}}'
+
+      - run:
+          name: Construir imagenes Docker
+          command: docker compose -p ci-monitor-circleci build
+
+      - run:
+          name: Iniciar frontend y backend
+          command: docker compose -p ci-monitor-circleci up -d --no-build
+
+      - run:
+          name: Probar pagina y comunicacion frontend-backend
+          command: |
+            set -euo pipefail
+            echo "Esperando a que los servicios esten disponibles..."
+            disponible=false
+            for intento in $(seq 1 20); do
+              if curl --fail --silent http://127.0.0.1:8080/ -o /tmp/ci-monitor-index.html \
+                && curl --fail --silent http://127.0.0.1:8080/api/estado -o /tmp/ci-monitor-api.json; then
+                disponible=true
+                break
+              fi
+              echo "Intento $intento/20: servicios aun iniciando"
+              sleep 2
+            done
+
+            if [ "$disponible" != true ]; then
+              echo "ERROR: no fue posible consultar el frontend y la API"
+              exit 1
+            fi
+
+            grep -q 'CI-Monitor' /tmp/ci-monitor-index.html
+            python3 - <<'PY'
+            import json
+            with open('/tmp/ci-monitor-api.json', encoding='utf-8') as archivo:
+                respuesta = json.load(archivo)
+            assert respuesta.get('estado') == 'activo', f"Estado inesperado: {respuesta!r}"
+            assert 'frontend se comunicó con el backend' in respuesta.get('mensaje', ''), respuesta
+            print('Respuesta de la API:', respuesta['mensaje'])
+            print('PRUEBA EXITOSA: los dos contenedores se comunican.')
+            PY
+
+      - run:
+          name: Mostrar diagnostico si falla
+          when: on_fail
+          command: |
+            docker compose -p ci-monitor-circleci ps
+            docker compose -p ci-monitor-circleci logs --no-color
+
+      - run:
+          name: Detener y eliminar contenedores
+          when: always
+          command: docker compose -p ci-monitor-circleci down --remove-orphans
+
+workflows:
+  ci_monitor:
+    jobs:
+      - construir_y_probar
