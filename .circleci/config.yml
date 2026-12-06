@@ -47,15 +47,7 @@ jobs:
             fi
 
             grep -q 'CI-Monitor' /tmp/ci-monitor-index.html
-            python3 - <<'PY'
-            import json
-            with open('/tmp/ci-monitor-api.json', encoding='utf-8') as archivo:
-                respuesta = json.load(archivo)
-            assert respuesta.get('estado') == 'activo', f"Estado inesperado: {respuesta!r}"
-            assert 'frontend se comunicó con el backend' in respuesta.get('mensaje', ''), respuesta
-            print('Respuesta de la API:', respuesta['mensaje'])
-            print('PRUEBA EXITOSA: los dos contenedores se comunican.')
-            PY
+            python3 -c 'import json; respuesta=json.load(open("/tmp/ci-monitor-api.json", encoding="utf-8")); assert respuesta.get("estado") == "activo", respuesta; assert "frontend se comunicó con el backend" in respuesta.get("mensaje", ""), respuesta; print("Respuesta de la API:", respuesta["mensaje"]); print("PRUEBA EXITOSA: los dos contenedores se comunican.")'
 
       - run:
           name: Mostrar diagnostico si falla
